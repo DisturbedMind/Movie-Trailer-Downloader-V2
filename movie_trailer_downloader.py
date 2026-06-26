@@ -33,6 +33,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -87,6 +88,7 @@ DEFAULT_MOVIE_DELAY = 5.0
 DEFAULT_DOWNLOAD_SLEEP_MIN = 3.0
 DEFAULT_DOWNLOAD_SLEEP_MAX = 8.0
 DEFAULT_CANDIDATE_ATTEMPTS = 5
+DEFAULT_QUALITY_PROBE_LIMIT = 10
 MIN_PYTHON_VERSION = (3, 14)
 DEFAULT_FFMPEG_THREADS = 2
 DEFAULT_FFMPEG_PRESET = "veryfast"
@@ -189,6 +191,46 @@ BAD_TRAILER_CONTENT_WORDS = {
     "promo",
     "sneak peek",
 }
+FOREIGN_LANGUAGE_WORDS = {
+    "aleman",
+    "arabic",
+    "castellano",
+    "deutsch",
+    "deutsche",
+    "dubbed",
+    "espanol",
+    "filipino",
+    "french",
+    "german",
+    "hindi",
+    "indonesian",
+    "italian",
+    "japanese",
+    "korean",
+    "latino",
+    "malay",
+    "polish",
+    "portuguese",
+    "rus",
+    "russian",
+    "spanish",
+    "tagalog",
+    "tamil",
+    "telugu",
+    "thai",
+    "turkish",
+    "urdu",
+}
+FOREIGN_LANGUAGE_PHRASES = (
+    "dual audio",
+    "multi audio",
+    "multi language",
+    "no english",
+    "sub espanol",
+    "subtitulado",
+    "subtitulos",
+    "version espanol",
+)
 
 
 @dataclass(frozen=True)
@@ -217,6 +259,11 @@ class LockedFileSkipped(Exception):
 
 def normalise_words(text: str) -> set[str]:
     return set(title_match_tokens(text))
+
+
+def fold_text_ascii(text: str) -> str:
+    folded = unicodedata.normalize("NFKD", str(text or ""))
+    return folded.encode("ascii", "ignore").decode("ascii").lower()
 
 
 def title_match_tokens(text: str) -> list[str]:
@@ -251,6 +298,22 @@ def title_match_tokens(text: str) -> list[str]:
         if token.isdigit() or len(token) > 2:
             normalized.append(token)
     return normalized
+
+
+def has_foreign_language_marker(movie: MovieFolder, text: str) -> bool:
+    folded = fold_text_ascii(text)
+    movie_words = normalise_words(movie.title)
+    words = set(re.findall(r"[a-z0-9]+", folded))
+
+    for phrase in FOREIGN_LANGUAGE_PHRASES:
+        if phrase in folded and not (normalise_words(phrase) & movie_words):
+            return True
+
+    for word in FOREIGN_LANGUAGE_WORDS:
+        if word in words and word not in movie_words:
+            return True
+
+    return False
 
 
 def strip_library_title_prefix(title: str) -> str:
@@ -1152,6 +1215,60 @@ def max_format_height(info: dict) -> int | None:
     return max(heights) if heights else None
 
 
+def quality_height_bonus(height: int | None) -> int:
+    if not height:
+        return 0
+    if height >= 2160:
+        return 9000
+    if height >= 1440:
+        return 6500
+    if height >= 1080:
+        return 4000
+    if height >= 720:
+        return 1800
+    return 0
+
+
+def quality_height_label(height: int | None) -> str:
+    if not height:
+        return ""
+    if height >= 2160:
+        return "4K"
+    return f"{height}p"
+
+
+def probe_candidate_height(
+    candidate: Candidate,
+    ydl_base_opts: dict,
+    cancel_event: threading.Event | None = None,
+) -> int | None:
+    if yt_dlp is None or is_direct_media_url(candidate.url):
+        return None
+    opts = {
+        **ydl_base_opts,
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "noplaylist": True,
+    }
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            check_cancel(cancel_event)
+            info = ydl.extract_info(candidate.url, download=False)
+    except Exception as exc:
+        check_cancel(cancel_event)
+        if "cookiesfrombrowser" in opts and is_cookie_decrypt_error(exc):
+            try:
+                with yt_dlp.YoutubeDL(without_browser_cookies(opts)) as ydl:
+                    check_cancel(cancel_event)
+                    info = ydl.extract_info(candidate.url, download=False)
+            except Exception:
+                return None
+        else:
+            return None
+    return max_format_height(info or {})
+
+
 def probe_dailymotion_height(url: str) -> int | None:
     if yt_dlp is None:
         return None
@@ -1341,7 +1458,7 @@ def collect_youtube_api_candidates(
                     title=title,
                     channel=channel,
                     duration=duration,
-                    score=base_score + bonus,
+                    score=base_score + bonus + quality_score(title, channel),
                 )
             )
     return candidates
@@ -1430,6 +1547,9 @@ def score_candidate(movie: MovieFolder, entry: dict, max_duration: int) -> int |
     if not any(word in haystack for word in TRAILER_WORDS):
         return None
 
+    if has_foreign_language_marker(movie, haystack):
+        return None
+
     score += 10
     score += 3 * sum(1 for word in TRAILER_WORDS if word in haystack)
     score += 5 if "official" in haystack else 0
@@ -1441,6 +1561,7 @@ def score_candidate(movie: MovieFolder, entry: dict, max_duration: int) -> int |
     score += 2 if "one media" in haystack else 0
     score += 2 if "kinocheck" in haystack else 0
     score += 1 if "vevo" in haystack else 0
+    score += 3 if any(word in haystack_words for word in ("english", "eng")) else 0
     score -= 8 * sum(1 for word in BAD_WORDS if word in haystack)
 
     if duration:
@@ -1489,7 +1610,7 @@ def collect_candidates(
             title=str(entry.get("title") or video_id or raw_url),
             channel=str(entry.get("channel") or entry.get("uploader") or ""),
             duration=int(entry["duration"]) if entry.get("duration") else None,
-            score=score + score_bonus,
+            score=score + score_bonus + quality_score(entry.get("title"), raw_url),
         )
 
     def search_with_options(search_opts: dict) -> list[Candidate]:
@@ -1632,6 +1753,44 @@ def dedupe_candidates(candidates: list[Candidate]) -> list[Candidate]:
         if existing is None or candidate.score > existing.score:
             unique[key] = candidate
     return list(unique.values())
+
+
+def rerank_candidates_by_available_quality(
+    candidates: list[Candidate],
+    ydl_base_opts: dict,
+    probe_limit: int,
+    cancel_event: threading.Event | None = None,
+) -> list[Candidate]:
+    if not candidates or probe_limit <= 0:
+        return candidates
+
+    ordered = sorted(candidates, key=lambda c: c.score, reverse=True)
+    adjusted: list[Candidate] = []
+    probed = 0
+    for candidate in ordered:
+        check_cancel(cancel_event)
+        if probed >= probe_limit:
+            adjusted.append(candidate)
+            continue
+        probed += 1
+        height = probe_candidate_height(candidate, ydl_base_opts, cancel_event)
+        bonus = quality_height_bonus(height)
+        if bonus <= 0:
+            adjusted.append(candidate)
+            continue
+        label = quality_height_label(height)
+        print(f"    quality probe: {label} available - {candidate.title}")
+        adjusted.append(
+            Candidate(
+                url=candidate.url,
+                title=candidate.title,
+                channel=candidate.channel,
+                duration=candidate.duration,
+                score=candidate.score + bonus,
+            )
+        )
+    return sorted(adjusted, key=lambda c: c.score, reverse=True)
+
 
 def clean_temp_dir(temp_dir: Path) -> None:
     if temp_dir.exists():
@@ -2136,6 +2295,12 @@ def process_movie(movie: MovieFolder, args: argparse.Namespace, ydl_base_opts: d
     if not candidates:
         print("  no trailer candidates found")
         return False
+
+    probe_limit = max(
+        int(getattr(args, "candidate_attempts", DEFAULT_CANDIDATE_ATTEMPTS)),
+        int(getattr(args, "quality_probe_limit", DEFAULT_QUALITY_PROBE_LIMIT)),
+    )
+    candidates = rerank_candidates_by_available_quality(candidates, ydl_base_opts, probe_limit, cancel_event)
 
     renamed: list[tuple[Path, Path]] = []
     if existing_trailers:

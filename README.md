@@ -184,6 +184,15 @@ Useful Options:
         Number of ranked trailer candidates to try before giving up on a movie.
         The first successful download is saved; the rest are skipped.
 
+        Before trying candidates, the downloader lightly probes the highest
+        ranked URLs for available video height. 4K/2160p, 1440p, and 1080p
+        availability boosts ranking, so a 4K trailer can jump ahead of a
+        lower-resolution match without making 720p/1080p a hard requirement.
+
+        Localized uploads with language markers such as Spanish, Deutsch,
+        Filipino/Tagalog, Russian/RUS, Hindi, Tamil, Telugu, and similar terms
+        are filtered out unless that word is part of the movie title.
+
     --movie-delay 5
         Seconds to wait between movie folders that actually searched YouTube.
         Skipped folders do not wait. Default: 5.
