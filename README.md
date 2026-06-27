@@ -192,6 +192,8 @@ Useful Options:
         Localized uploads with language markers such as Spanish, Deutsch,
         Filipino/Tagalog, Russian/RUS, Hindi, Tamil, Telugu, and similar terms
         are filtered out unless that word is part of the movie title.
+        3D-marked trailer uploads are also filtered out unless 3D is part of
+        the actual movie title.
 
     --movie-delay 5
         Seconds to wait between movie folders that actually searched YouTube.
@@ -335,6 +337,82 @@ How Files Are Named:
 
 Only one trailer is saved per movie folder. With FFmpeg installed, the final
 file is normalized and converted to MP4.
+
+Emby Troubleshooting: Local Trailers Vs Remote Trailers:
+
+    This tool's main job is simple: put a real trailer file beside the movie:
+
+        \\server\cinema\movies\Movie (2026)\Movie (2026)-trailer.mp4
+
+    Emby, Plex, and Jellyfin can all discover this local-trailer layout. If
+    Emby plays the local file, it behaves like a normal Emby media item. If the
+    player shows "YouTube Movies" in the top-left corner, Emby is not playing
+    this downloaded file; it is using a remote trailer URL from metadata.
+
+    The most common places remote trailer URLs come from are:
+
+        Movie NFO files:
+            <trailer>plugin://plugin.video.youtube/play/?video_id=...</trailer>
+
+        Metadata managers:
+            Radarr, tinyMediaManager, MediaElch, Media Companion, or another
+            Kodi/NFO writer can recreate those <trailer> tags after you delete
+            them unless trailer writing is disabled there too.
+
+        Emby's internal database:
+            programdata\data\library.db
+            table: MediaItems
+            column: RemoteTrailers
+
+    The database field is the sneaky one. Deleting local trailer files, deleting
+    NFO files, disabling the NFO reader, refreshing metadata, or uninstalling
+    the Trailers / Cinema Intros plugins may still leave RemoteTrailers inside
+    library.db. In that case Emby can keep opening YouTube even though your
+    local Movie (2026)-trailer.mp4 file is present and valid.
+
+    Recommended cleanup order:
+
+        1. Stop tools that write metadata, especially Radarr's Kodi/NFO
+           metadata writer if it is enabled.
+        2. Remove NFO trailer tags.
+        3. Stop Emby Server.
+        4. Clear Emby's RemoteTrailers database field.
+        5. Start Emby Server and run Scan Library Files.
+
+    To remove NFO trailer tags only, dry-run first:
+
+        powershell -ExecutionPolicy Bypass -File ".\tools\remove-nfo-trailers.ps1" -Root "\\server\cinema\movies"
+
+    Then apply:
+
+        powershell -ExecutionPolicy Bypass -File ".\tools\remove-nfo-trailers.ps1" -Root "\\server\cinema\movies" -Apply
+
+    To clear Emby's cached remote trailer URLs, stop Emby Server first. This is
+    important because library.db is a live SQLite database and editing it while
+    Emby is running can corrupt it.
+
+    Dry-run:
+
+        powershell -ExecutionPolicy Bypass -File ".\tools\clear-emby-remote-trailers.ps1" -EmbyProgramData "\\server\embyserver\programdata" -IStoppedEmby
+
+    Apply:
+
+        powershell -ExecutionPolicy Bypass -File ".\tools\clear-emby-remote-trailers.ps1" -EmbyProgramData "\\server\embyserver\programdata" -IStoppedEmby -Apply
+
+    The Emby helper copies library.db to a local temp folder, clears
+    MediaItems.RemoteTrailers there, backs up the original database beside
+    library.db, copies the cleaned database back, and removes stale
+    library.db-wal / library.db-shm files.
+
+    After clearing RemoteTrailers:
+
+        1. Start Emby Server.
+        2. Run Scan Library Files.
+        3. Test a movie that has Movie (2026)-trailer.mp4 beside the movie.
+
+    This troubleshooting section exists only to keep Emby pointed at the local
+    files created by Movie Trailer Downloader. It is not required for Plex,
+    Jellyfin, or Emby libraries that already prefer local trailer files.
 
 Restart Behavior:
 

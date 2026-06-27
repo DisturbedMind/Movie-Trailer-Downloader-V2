@@ -231,6 +231,7 @@ FOREIGN_LANGUAGE_PHRASES = (
     "subtitulos",
     "version espanol",
 )
+THREE_D_MARKER_RE = re.compile(r"\b(?:3d|3-d|stereoscopic)\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -314,6 +315,13 @@ def has_foreign_language_marker(movie: MovieFolder, text: str) -> bool:
             return True
 
     return False
+
+
+def has_3d_trailer_marker(movie: MovieFolder, text: str) -> bool:
+    movie_title = fold_text_ascii(movie.title)
+    if THREE_D_MARKER_RE.search(movie_title):
+        return False
+    return bool(THREE_D_MARKER_RE.search(fold_text_ascii(text)))
 
 
 def strip_library_title_prefix(title: str) -> str:
@@ -1548,6 +1556,8 @@ def score_candidate(movie: MovieFolder, entry: dict, max_duration: int) -> int |
         return None
 
     if has_foreign_language_marker(movie, haystack):
+        return None
+    if has_3d_trailer_marker(movie, title):
         return None
 
     score += 10
