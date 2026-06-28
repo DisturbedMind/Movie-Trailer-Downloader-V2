@@ -455,6 +455,16 @@ Emby Troubleshooting: Local Trailers Vs Remote Trailers:
 
         powershell -ExecutionPolicy Bypass -File ".\tools\clear-emby-remote-trailers.ps1" -EmbyProgramData "\\server\embyserver\programdata" -IStoppedEmby -Apply
 
+    To run the cleanup automatically on the Emby server every day at 2 AM,
+    open PowerShell as Administrator on the Emby server and register the
+    scheduled task:
+
+        powershell -ExecutionPolicy Bypass -File ".\tools\install-emby-cleanup-task.ps1" -EmbyProgramData "C:\Path\To\embyserver\programdata"
+
+    The task runs as SYSTEM, so you do not need to enter or store a login
+    password. Use the server's local path to programdata, not a UNC path, when
+    registering the task locally.
+
     The Emby helper copies library.db to a local temp folder, clears
     MediaItems.RemoteTrailers there, backs up the original database beside
     library.db, copies the cleaned database back, and removes stale
