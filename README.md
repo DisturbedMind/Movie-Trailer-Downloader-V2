@@ -64,6 +64,19 @@ In the GUI, paste these into Settings -> Search profile. On the command line,
 use --tmdb-token, --kinocheck-token, and --youtube-api-key, or set the matching
 environment variables described below.
 
+Quality, Time, And Disk Space:
+
+By default, the downloader tries to get the best trailer quality available.
+That is great for home-cinema libraries, but it can also mean large downloads.
+4K/1440p trailers may take much longer to download, take longer for FFmpeg to
+normalize and convert, use more CPU/GPU while processing, and consume much more
+disk space than 720p or 1080p trailers.
+
+If bandwidth, processing time, or drive space matters, set a quality cap before
+running a large batch. In the GUI, use Settings -> Search profile -> Maximum
+video quality. On the command line, use --max-height 1080, --max-height 720, or
+another cap that fits the user's setup.
+
 Install Requirements:
 
     powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
@@ -223,6 +236,9 @@ Useful Options:
         Cap downloaded trailer height. Use 2160, 1440, 1080, 720, or 480 to
         keep bandwidth and disk use lower. The default 0 means unlimited.
         In the GUI, use Settings -> Search profile -> Maximum video quality.
+        Higher quality is not free: 4K/1440p trailers can mean much longer
+        downloads, longer FFmpeg normalization/conversion, heavier CPU/GPU use,
+        and a large increase in disk space per trailer.
 
         Before trying candidates, the downloader lightly probes the highest
         ranked URLs for available video height. 4K/2160p, 1440p, and 1080p
