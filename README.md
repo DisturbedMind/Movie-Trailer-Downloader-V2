@@ -29,6 +29,41 @@ is in that day. It also keeps the library restartable: existing trailers are
 skipped by default, successful downloads are remembered, and total re-download
 mode is available when you want to refresh everything.
 
+Bring Your Own API Keys:
+
+This project does not include shared API keys. Each user should bring their
+own free or personal API credentials. This keeps the downloader reliable,
+avoids one public key being rate-limited or revoked for everyone, and lets each
+user control their own quota.
+
+Recommended keys:
+
+    TMDb
+        Used to match the correct movie and year, then discover official
+        trailer records from TMDb metadata. Create a TMDb account, open your
+        account settings, go to the API section, accept the terms, and create
+        an API key or API Read Access Token:
+        https://developer.themoviedb.org/docs/getting-started
+        https://developer.themoviedb.org/docs/authentication-application
+
+    KinoCheck
+        Used as a trailer source for official movie footage. Request access
+        through KinoCheck's API site and use the key they assign to you:
+        https://api.kinocheck.com/
+        https://kinocheck.com/api-terms-of-use
+
+    YouTube Data API v3
+        Optional, but useful for cleaner official YouTube search results before
+        yt-dlp downloads the selected video. Create or select a Google Cloud
+        project, enable the YouTube Data API v3, then create an API key under
+        Credentials:
+        https://developers.google.com/youtube/registering_an_application
+        https://developers.google.com/youtube/v3/getting-started
+
+In the GUI, paste these into Settings -> Search profile. On the command line,
+use --tmdb-token, --kinocheck-token, and --youtube-api-key, or set the matching
+environment variables described below.
+
 Install Requirements:
 
     powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
