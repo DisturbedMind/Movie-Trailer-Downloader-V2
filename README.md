@@ -8,8 +8,8 @@
   <img alt="Platform" src="https://img.shields.io/badge/Platform-Windows-0078D4?logo=windows&logoColor=white">
 </p>
 
-Movie Trailer Downloader
-========================
+Movie Trailer Downloader V2.0
+=============================
 
 ![Moonlit wolf banner](assets/wolf-banner.png)
 
