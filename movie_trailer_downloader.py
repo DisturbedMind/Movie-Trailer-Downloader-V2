@@ -89,6 +89,7 @@ DEFAULT_DOWNLOAD_SLEEP_MIN = 3.0
 DEFAULT_DOWNLOAD_SLEEP_MAX = 8.0
 DEFAULT_CANDIDATE_ATTEMPTS = 5
 DEFAULT_QUALITY_PROBE_LIMIT = 10
+DEFAULT_MAX_TRAILER_HEIGHT = 0
 MIN_PYTHON_VERSION = (3, 14)
 DEFAULT_FFMPEG_THREADS = 2
 DEFAULT_FFMPEG_PRESET = "veryfast"
@@ -862,7 +863,10 @@ def candidate_from_metadata(
     duration: int | None,
     max_duration: int,
     score_bonus: int,
+    max_height: int = DEFAULT_MAX_TRAILER_HEIGHT,
 ) -> Candidate | None:
+    if exceeds_max_height_by_label(max_height, title, url):
+        return None
     entry = {"webpage_url": url, "title": title, "channel": channel, "duration": duration}
     score = score_candidate(movie, entry, max_duration)
     if score is None:
@@ -900,6 +904,29 @@ def quality_score(*parts: object) -> int:
     return score
 
 
+def quality_height_from_text(*parts: object) -> int | None:
+    text = " ".join(str(part or "") for part in parts).lower()
+    if any(token in text for token in ("4320", "8k")):
+        return 4320
+    if any(token in text for token in ("2160", "4k", "uhd")):
+        return 2160
+    if any(token in text for token in ("1440", "qhd", "2k")):
+        return 1440
+    if "1080" in text:
+        return 1080
+    if "720" in text:
+        return 720
+    if "480" in text:
+        return 480
+    return None
+
+
+def exceeds_max_height_by_label(max_height: int, *parts: object) -> bool:
+    max_height = normalise_max_height(max_height)
+    labeled_height = quality_height_from_text(*parts)
+    return bool(max_height > 0 and labeled_height and labeled_height > max_height)
+
+
 def is_direct_media_url(url: str) -> bool:
     parsed = urllib.parse.urlparse(url)
     return parsed.scheme in {"http", "https"} and parsed.path.lower().endswith(DIRECT_MEDIA_EXTENSIONS)
@@ -927,7 +954,7 @@ def direct_media_url_looks_downloadable(url: str, timeout: int = 10) -> tuple[bo
     return False, "preflight failed"
 
 
-def collect_hd_trailers_candidates(movie: MovieFolder, max_duration: int) -> list[Candidate]:
+def collect_hd_trailers_candidates(movie: MovieFolder, max_duration: int, max_height: int = 0) -> list[Candidate]:
     slug = slugify_title(movie.title)
     if not slug:
         return []
@@ -968,6 +995,7 @@ def collect_hd_trailers_candidates(movie: MovieFolder, max_duration: int) -> lis
             None,
             max_duration,
             SOURCE_SCORE_BONUSES["hd-trailers"],
+            max_height,
         )
         if candidate:
             seen.add(url)
@@ -1036,7 +1064,12 @@ def tmdb_movie_details(movie: MovieFolder, token: str | None) -> dict | None:
     return best if best.get("id") else None
 
 
-def collect_tmdb_candidates(movie: MovieFolder, max_duration: int, token: str | None) -> tuple[list[Candidate], int | None]:
+def collect_tmdb_candidates(
+    movie: MovieFolder,
+    max_duration: int,
+    token: str | None,
+    max_height: int = 0,
+) -> tuple[list[Candidate], int | None]:
     details = tmdb_movie_details(movie, token)
     if not details:
         return [], None
@@ -1068,6 +1101,8 @@ def collect_tmdb_candidates(movie: MovieFolder, max_duration: int, token: str | 
         except (TypeError, ValueError):
             size = 0
         if size and size < DEFAULT_TMDB_MIN_SIZE:
+            continue
+        if max_height and size and size > max_height:
             continue
         if item.get("official"):
             bonus += 600
@@ -1157,7 +1192,12 @@ def collect_kinocheck_candidates(
     return candidates
 
 
-def collect_archive_org_candidates(movie: MovieFolder, search_results: int, max_duration: int) -> list[Candidate]:
+def collect_archive_org_candidates(
+    movie: MovieFolder,
+    search_results: int,
+    max_duration: int,
+    max_height: int = 0,
+) -> list[Candidate]:
     terms = f"{movie.title} {movie.year or ''} trailer".strip()
     query = f'collection:movie_trailers AND title:({terms})'
     url = "https://archive.org/advancedsearch.php?" + urllib.parse.urlencode(
@@ -1193,6 +1233,8 @@ def collect_archive_org_candidates(movie: MovieFolder, search_results: int, max_
                 size = 0
             if size and size > 1_500_000_000:
                 continue
+            if exceeds_max_height_by_label(max_height, name):
+                continue
             media_files.append((name, size))
         for name, _size in sorted(media_files, key=lambda item: quality_score(item[0]), reverse=True):
             direct = f"https://archive.org/download/{urllib.parse.quote(identifier)}/{urllib.parse.quote(name)}"
@@ -1204,6 +1246,7 @@ def collect_archive_org_candidates(movie: MovieFolder, search_results: int, max_
                 None,
                 max_duration,
                 SOURCE_SCORE_BONUSES["internet-archive"],
+                max_height,
             )
             if candidate:
                 candidates.append(candidate)
@@ -1211,14 +1254,31 @@ def collect_archive_org_candidates(movie: MovieFolder, search_results: int, max_
     return candidates
 
 
-def max_format_height(info: dict) -> int | None:
+def normalise_max_height(value: object) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def max_height_label(max_height: int) -> str:
+    max_height = normalise_max_height(max_height)
+    if max_height <= 0:
+        return "unlimited"
+    if max_height >= 2160:
+        return "4K/2160p"
+    return f"{max_height}p"
+
+
+def max_format_height(info: dict, max_height: int = 0) -> int | None:
+    max_height = normalise_max_height(max_height)
     heights = []
     for fmt in info.get("formats") or []:
         try:
             height = int(fmt.get("height") or 0)
         except (TypeError, ValueError):
             height = 0
-        if height > 0:
+        if height > 0 and (max_height <= 0 or height <= max_height):
             heights.append(height)
     return max(heights) if heights else None
 
@@ -1249,6 +1309,7 @@ def probe_candidate_height(
     candidate: Candidate,
     ydl_base_opts: dict,
     cancel_event: threading.Event | None = None,
+    max_height: int = 0,
 ) -> int | None:
     if yt_dlp is None or is_direct_media_url(candidate.url):
         return None
@@ -1274,7 +1335,7 @@ def probe_candidate_height(
                 return None
         else:
             return None
-    return max_format_height(info or {})
+    return max_format_height(info or {}, max_height)
 
 
 def probe_dailymotion_height(url: str) -> int | None:
@@ -1290,7 +1351,12 @@ def probe_dailymotion_height(url: str) -> int | None:
     return max_format_height(info or {})
 
 
-def collect_dailymotion_candidates(movie: MovieFolder, search_results: int, max_duration: int) -> list[Candidate]:
+def collect_dailymotion_candidates(
+    movie: MovieFolder,
+    search_results: int,
+    max_duration: int,
+    max_height: int = 0,
+) -> list[Candidate]:
     potential: list[Candidate] = []
     seen: set[str] = set()
     for query in build_queries(movie, include_vevo=False)[:4]:
@@ -1336,6 +1402,8 @@ def collect_dailymotion_candidates(movie: MovieFolder, search_results: int, max_
             continue
         if height < DEFAULT_DAILYMOTION_MIN_HEIGHT:
             print(f"    dailymotion skipped low-quality candidate ({height}p): {candidate.title}")
+            continue
+        if max_height and height > max_height:
             continue
         candidates.append(
             Candidate(
@@ -1596,6 +1664,7 @@ def collect_candidates(
     tmdb_token: str | None = None,
     kinocheck_token: str | None = None,
     youtube_api_key: str | None = None,
+    max_height: int = DEFAULT_MAX_TRAILER_HEIGHT,
 ) -> list[Candidate]:
     def candidate_from_entry(entry: dict, seen: set[str], score_bonus: int = 0) -> Candidate | None:
         raw_url = str(entry.get("webpage_url") or entry.get("url") or "")
@@ -1677,12 +1746,12 @@ def collect_candidates(
     for source in source_names:
         try:
             if source == "hd-trailers":
-                found = collect_hd_trailers_candidates(movie, max_duration)
+                found = collect_hd_trailers_candidates(movie, max_duration, max_height)
             elif source == "tmdb":
                 if not ((tmdb_token or "").strip() or os_environ_first("TMDB_BEARER_TOKEN", "TMDB_ACCESS_TOKEN", "TMDB_API_KEY")):
                     print("    tmdb skipped: no TMDb token/key configured")
                     continue
-                found, tmdb_id = collect_tmdb_candidates(movie, max_duration, tmdb_token)
+                found, tmdb_id = collect_tmdb_candidates(movie, max_duration, tmdb_token, max_height)
             elif source == "kinocheck":
                 if not tmdb_id and ((tmdb_token or "").strip() or os_environ_first("TMDB_BEARER_TOKEN", "TMDB_ACCESS_TOKEN", "TMDB_API_KEY")):
                     details = tmdb_movie_details(movie, tmdb_token)
@@ -1691,9 +1760,9 @@ def collect_candidates(
             elif source == "youtube-api":
                 found = collect_youtube_api_candidates(movie, search_results, max_duration, include_vevo, youtube_api_key)
             elif source == "internet-archive":
-                found = collect_archive_org_candidates(movie, search_results, max_duration)
+                found = collect_archive_org_candidates(movie, search_results, max_duration, max_height)
             elif source == "dailymotion":
-                found = collect_dailymotion_candidates(movie, search_results, max_duration)
+                found = collect_dailymotion_candidates(movie, search_results, max_duration, max_height)
             else:
                 continue
         except Exception as exc:
@@ -1770,6 +1839,7 @@ def rerank_candidates_by_available_quality(
     ydl_base_opts: dict,
     probe_limit: int,
     cancel_event: threading.Event | None = None,
+    max_height: int = 0,
 ) -> list[Candidate]:
     if not candidates or probe_limit <= 0:
         return candidates
@@ -1783,7 +1853,7 @@ def rerank_candidates_by_available_quality(
             adjusted.append(candidate)
             continue
         probed += 1
-        height = probe_candidate_height(candidate, ydl_base_opts, cancel_event)
+        height = probe_candidate_height(candidate, ydl_base_opts, cancel_event, max_height)
         bonus = quality_height_bonus(height)
         if bonus <= 0:
             adjusted.append(candidate)
@@ -2032,6 +2102,7 @@ def download_format_option_sets(
     base_opts: dict,
     outtmpl: str,
     cancel_event: threading.Event | None = None,
+    max_height: int = DEFAULT_MAX_TRAILER_HEIGHT,
 ) -> list[tuple[str, dict]]:
     common_opts = {
         **base_opts,
@@ -2044,6 +2115,40 @@ def download_format_option_sets(
     }
     if cancel_event is not None:
         common_opts["progress_hooks"] = [cancel_progress_hook(cancel_event)]
+    max_height = normalise_max_height(max_height)
+    if max_height > 0:
+        label = max_height_label(max_height)
+        return [
+            (
+                f"highest available video+audio up to {label}",
+                {
+                    **common_opts,
+                    "format": (
+                        f"bv*[height<={max_height}]+ba/"
+                        f"bestvideo*[height<={max_height}]+bestaudio/"
+                        f"best*[height<={max_height}]/b[height<={max_height}]"
+                    ),
+                },
+            ),
+            (
+                f"best playable single-file up to {label}",
+                {
+                    **common_opts,
+                    "format": f"best[height<={max_height}]/b[height<={max_height}]",
+                },
+            ),
+            (
+                f"MP4-compatible fallback up to {label}",
+                {
+                    **common_opts,
+                    "format": (
+                        f"best[height<={max_height}][ext=mp4]/"
+                        f"b[height<={max_height}][ext=mp4]/"
+                        f"best[height<={max_height}]/b[height<={max_height}]"
+                    ),
+                },
+            ),
+        ]
     return [
         (
             "highest available video+audio",
@@ -2146,6 +2251,7 @@ def download_candidate(
     ffmpeg_preset: str = DEFAULT_FFMPEG_PRESET,
     ffmpeg_crf: int = DEFAULT_FFMPEG_CRF,
     ffmpeg_encoder: str = DEFAULT_FFMPEG_ENCODER,
+    max_height: int = DEFAULT_MAX_TRAILER_HEIGHT,
     cancel_event: threading.Event | None = None,
 ) -> Path | None:
     global PREFERRED_FORMAT_RECOVERY_LABEL
@@ -2157,7 +2263,7 @@ def download_candidate(
         return None
 
     outtmpl = str(temp_dir / f"{trailer_stem}.%(ext)s")
-    format_profiles = download_format_option_sets(ydl_base_opts, outtmpl, cancel_event)
+    format_profiles = download_format_option_sets(ydl_base_opts, outtmpl, cancel_event, max_height)
     last_error: Exception | None = None
     print(f"    trying #{index}: {candidate.title}")
     if is_direct_media_url(candidate.url):
@@ -2289,6 +2395,7 @@ def process_movie(movie: MovieFolder, args: argparse.Namespace, ydl_base_opts: d
         return False
 
     setattr(args, "_last_movie_used_network", True)
+    max_height = normalise_max_height(getattr(args, "max_height", DEFAULT_MAX_TRAILER_HEIGHT))
     candidates = collect_candidates(
         movie=movie,
         search_results=args.search_results,
@@ -2300,6 +2407,7 @@ def process_movie(movie: MovieFolder, args: argparse.Namespace, ydl_base_opts: d
         tmdb_token=getattr(args, "tmdb_token", None),
         kinocheck_token=getattr(args, "kinocheck_token", None),
         youtube_api_key=getattr(args, "youtube_api_key", None),
+        max_height=max_height,
     )
 
     if not candidates:
@@ -2310,7 +2418,7 @@ def process_movie(movie: MovieFolder, args: argparse.Namespace, ydl_base_opts: d
         int(getattr(args, "candidate_attempts", DEFAULT_CANDIDATE_ATTEMPTS)),
         int(getattr(args, "quality_probe_limit", DEFAULT_QUALITY_PROBE_LIMIT)),
     )
-    candidates = rerank_candidates_by_available_quality(candidates, ydl_base_opts, probe_limit, cancel_event)
+    candidates = rerank_candidates_by_available_quality(candidates, ydl_base_opts, probe_limit, cancel_event, max_height)
 
     renamed: list[tuple[Path, Path]] = []
     if existing_trailers:
@@ -2338,6 +2446,7 @@ def process_movie(movie: MovieFolder, args: argparse.Namespace, ydl_base_opts: d
                 ffmpeg_preset=str(getattr(args, "ffmpeg_preset", DEFAULT_FFMPEG_PRESET)),
                 ffmpeg_crf=int(getattr(args, "ffmpeg_crf", DEFAULT_FFMPEG_CRF)),
                 ffmpeg_encoder=str(getattr(args, "ffmpeg_encoder", DEFAULT_FFMPEG_ENCODER)),
+                max_height=max_height,
                 cancel_event=cancel_event,
             )
         except CancelledByUser:
@@ -2402,6 +2511,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--search-results", type=int, default=10, help="YouTube results to inspect per query.")
     parser.add_argument("--max-duration", type=int, default=600, help="Ignore videos longer than this many seconds.")
+    parser.add_argument(
+        "--max-height",
+        type=int,
+        default=DEFAULT_MAX_TRAILER_HEIGHT,
+        help="Maximum video height to download, e.g. 2160, 1440, 1080, or 720. Default: 0 for unlimited.",
+    )
     parser.add_argument(
         "--source-order",
         default=DEFAULT_SOURCE_ORDER,
@@ -2614,6 +2729,7 @@ def load_gui_settings() -> dict:
         "youtube_api_key": os_environ_first("YOUTUBE_API_KEY", "YOUTUBE_DATA_API_KEY"),
         "search_results": 10,
         "max_duration": 600,
+        "max_height": DEFAULT_MAX_TRAILER_HEIGHT,
         "candidate_attempts": DEFAULT_CANDIDATE_ATTEMPTS,
         "search_delay": DEFAULT_SEARCH_DELAY,
         "movie_delay": DEFAULT_MOVIE_DELAY,
@@ -2784,6 +2900,7 @@ def launch_gui() -> int:
     youtube_api_key_var = tk.StringVar(value=str(settings["youtube_api_key"]))
     search_results_var = tk.StringVar(value=str(settings["search_results"]))
     max_duration_var = tk.StringVar(value=str(settings["max_duration"]))
+    max_height_var = tk.StringVar(value=str(settings["max_height"]))
     candidate_attempts_var = tk.StringVar(value=str(settings["candidate_attempts"]))
     search_delay_var = tk.StringVar(value=str(settings["search_delay"]))
     movie_delay_var = tk.StringVar(value=str(settings["movie_delay"]))
@@ -3123,6 +3240,7 @@ def launch_gui() -> int:
             "youtube_api_key": youtube_api_key_var.get().strip(),
             "search_results": parse_int_field(search_results_var.get(), "Search results per query", 1, 50),
             "max_duration": parse_int_field(max_duration_var.get(), "Maximum trailer length", 30, 3600),
+            "max_height": parse_int_field(max_height_var.get(), "Maximum video quality", 0, 4320),
             "candidate_attempts": parse_int_field(candidate_attempts_var.get(), "Candidate attempts", 1, 25),
             "search_delay": parse_float_field(search_delay_var.get(), "Search delay", 0, 120),
             "movie_delay": parse_float_field(movie_delay_var.get(), "Movie delay", 0, 300),
@@ -3160,6 +3278,7 @@ def launch_gui() -> int:
                 "youtube_api_key": current["youtube_api_key"],
                 "search_results": current["search_results"],
                 "max_duration": current["max_duration"],
+                "max_height": current["max_height"],
                 "candidate_attempts": current["candidate_attempts"],
                 "search_delay": current["search_delay"],
                 "movie_delay": current["movie_delay"],
@@ -3416,37 +3535,46 @@ def launch_gui() -> int:
     max_duration_entry = ttk.Entry(search_panel, textvariable=max_duration_var)
     max_duration_entry.grid(row=4, column=1, sticky="ew", pady=6)
     add_text_context_menu(max_duration_entry)
-    ttk.Label(search_panel, text="Candidate attempts", style="Muted.TLabel").grid(row=5, column=0, sticky="w", pady=6)
+    ttk.Label(search_panel, text="Maximum video quality", style="Muted.TLabel").grid(row=5, column=0, sticky="w", pady=6)
+    max_height_combo = ttk.Combobox(
+        search_panel,
+        textvariable=max_height_var,
+        values=("0", "2160", "1440", "1080", "720", "480"),
+        state="readonly",
+    )
+    max_height_combo.grid(row=5, column=1, sticky="ew", pady=6)
+    add_text_context_menu(max_height_combo)
+    ttk.Label(search_panel, text="Candidate attempts", style="Muted.TLabel").grid(row=6, column=0, sticky="w", pady=6)
     candidate_attempts_entry = ttk.Entry(search_panel, textvariable=candidate_attempts_var)
-    candidate_attempts_entry.grid(row=5, column=1, sticky="ew", pady=6)
+    candidate_attempts_entry.grid(row=6, column=1, sticky="ew", pady=6)
     add_text_context_menu(candidate_attempts_entry)
-    ttk.Label(search_panel, text="Delay between searches (seconds)", style="Muted.TLabel").grid(row=6, column=0, sticky="w", pady=6)
+    ttk.Label(search_panel, text="Delay between searches (seconds)", style="Muted.TLabel").grid(row=7, column=0, sticky="w", pady=6)
     search_delay_entry = ttk.Entry(search_panel, textvariable=search_delay_var)
-    search_delay_entry.grid(row=6, column=1, sticky="ew", pady=6)
+    search_delay_entry.grid(row=7, column=1, sticky="ew", pady=6)
     add_text_context_menu(search_delay_entry)
-    ttk.Label(search_panel, text="Download sleep min (seconds)", style="Muted.TLabel").grid(row=7, column=0, sticky="w", pady=6)
+    ttk.Label(search_panel, text="Download sleep min (seconds)", style="Muted.TLabel").grid(row=8, column=0, sticky="w", pady=6)
     download_sleep_min_entry = ttk.Entry(search_panel, textvariable=download_sleep_min_var)
-    download_sleep_min_entry.grid(row=7, column=1, sticky="ew", pady=6)
+    download_sleep_min_entry.grid(row=8, column=1, sticky="ew", pady=6)
     add_text_context_menu(download_sleep_min_entry)
-    ttk.Label(search_panel, text="Download sleep max (seconds)", style="Muted.TLabel").grid(row=8, column=0, sticky="w", pady=6)
+    ttk.Label(search_panel, text="Download sleep max (seconds)", style="Muted.TLabel").grid(row=9, column=0, sticky="w", pady=6)
     download_sleep_max_entry = ttk.Entry(search_panel, textvariable=download_sleep_max_var)
-    download_sleep_max_entry.grid(row=8, column=1, sticky="ew", pady=6)
+    download_sleep_max_entry.grid(row=9, column=1, sticky="ew", pady=6)
     add_text_context_menu(download_sleep_max_entry)
-    ttk.Label(search_panel, text="Source order", style="Muted.TLabel").grid(row=9, column=0, sticky="w", pady=6)
+    ttk.Label(search_panel, text="Source order", style="Muted.TLabel").grid(row=10, column=0, sticky="w", pady=6)
     source_order_entry = ttk.Entry(search_panel, textvariable=source_order_var)
-    source_order_entry.grid(row=9, column=1, sticky="ew", pady=6)
+    source_order_entry.grid(row=10, column=1, sticky="ew", pady=6)
     add_text_context_menu(source_order_entry)
-    ttk.Label(search_panel, text="TMDb token / key", style="Muted.TLabel").grid(row=10, column=0, sticky="w", pady=6)
+    ttk.Label(search_panel, text="TMDb token / key", style="Muted.TLabel").grid(row=11, column=0, sticky="w", pady=6)
     tmdb_token_entry = ttk.Entry(search_panel, textvariable=tmdb_token_var, show="*")
-    tmdb_token_entry.grid(row=10, column=1, sticky="ew", pady=6)
+    tmdb_token_entry.grid(row=11, column=1, sticky="ew", pady=6)
     add_text_context_menu(tmdb_token_entry)
-    ttk.Label(search_panel, text="KinoCheck API key", style="Muted.TLabel").grid(row=11, column=0, sticky="w", pady=6)
+    ttk.Label(search_panel, text="KinoCheck API key", style="Muted.TLabel").grid(row=12, column=0, sticky="w", pady=6)
     kinocheck_token_entry = ttk.Entry(search_panel, textvariable=kinocheck_token_var, show="*")
-    kinocheck_token_entry.grid(row=11, column=1, sticky="ew", pady=6)
+    kinocheck_token_entry.grid(row=12, column=1, sticky="ew", pady=6)
     add_text_context_menu(kinocheck_token_entry)
-    ttk.Label(search_panel, text="YouTube API key", style="Muted.TLabel").grid(row=12, column=0, sticky="w", pady=6)
+    ttk.Label(search_panel, text="YouTube API key", style="Muted.TLabel").grid(row=13, column=0, sticky="w", pady=6)
     youtube_api_key_entry = ttk.Entry(search_panel, textvariable=youtube_api_key_var, show="*")
-    youtube_api_key_entry.grid(row=12, column=1, sticky="ew", pady=6)
+    youtube_api_key_entry.grid(row=13, column=1, sticky="ew", pady=6)
     add_text_context_menu(youtube_api_key_entry)
 
     runtime_panel = panel(settings_body, row=1, column=0, sticky="nsew", padx=(0, 8))

@@ -184,6 +184,11 @@ Useful Options:
         Number of ranked trailer candidates to try before giving up on a movie.
         The first successful download is saved; the rest are skipped.
 
+    --max-height 0
+        Cap downloaded trailer height. Use 2160, 1440, 1080, 720, or 480 to
+        keep bandwidth and disk use lower. The default 0 means unlimited.
+        In the GUI, use Settings -> Search profile -> Maximum video quality.
+
         Before trying candidates, the downloader lightly probes the highest
         ranked URLs for available video height. 4K/2160p, 1440p, and 1080p
         availability boosts ranking, so a 4K trailer can jump ahead of a
