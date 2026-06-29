@@ -2501,6 +2501,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--gui", action="store_true", help="Open the graphical interface.")
     parser.add_argument("--check-deps", action="store_true", help="Check required external tools and Python packages, then exit.")
     parser.add_argument("--install-deps", action="store_true", help="Run the bundled Windows install.ps1 dependency bootstrapper, then exit.")
+    parser.add_argument(
+        "--settings-file",
+        default=str(SETTINGS_PATH),
+        help="JSON settings file to load for CLI runs. Defaults to movie_trailer_downloader.settings.json beside the script.",
+    )
 
     parser.add_argument("--root", default=r"C:\movies", help=r"Movie library root. Default: C:\movies")
     parser.add_argument(
@@ -2609,6 +2614,115 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--keep-temp", action="store_true", help="Keep per-movie temporary download folders.")
     return parser
+
+
+def supplied_cli_dests(parser: argparse.ArgumentParser, argv: list[str]) -> set[str]:
+    option_dests: dict[str, str] = {}
+    for action in parser._actions:
+        for option in action.option_strings:
+            option_dests[option] = action.dest
+
+    supplied: set[str] = set()
+    for token in argv:
+        if token == "--":
+            break
+        option = token.split("=", 1)[0]
+        dest = option_dests.get(option)
+        if dest:
+            supplied.add(dest)
+    return supplied
+
+
+def setting_bool(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "y", "on"}:
+        return True
+    if text in {"0", "false", "no", "n", "off", ""}:
+        return False
+    return bool(value)
+
+
+def coerce_cli_setting(key: str, value: object) -> object:
+    if key == "limit" and (value is None or str(value).strip() == ""):
+        return None
+    int_keys = {
+        "max_per_movie",
+        "search_results",
+        "max_duration",
+        "max_height",
+        "candidate_attempts",
+        "ffmpeg_threads",
+        "ffmpeg_crf",
+        "limit",
+    }
+    float_keys = {
+        "search_delay",
+        "movie_delay",
+        "download_sleep_min",
+        "download_sleep_max",
+    }
+    bool_keys = {
+        "include_vevo",
+        "redownload_existing",
+        "ignore_success_history",
+        "keep_temp",
+    }
+    if key in int_keys:
+        return int(value)
+    if key in float_keys:
+        return float(value)
+    if key in bool_keys:
+        return setting_bool(value)
+    return value
+
+
+def apply_settings_file(args: argparse.Namespace, parser: argparse.ArgumentParser, supplied: set[str]) -> bool:
+    settings_file = Path(args.settings_file).expanduser()
+    explicit_settings_file = "settings_file" in supplied
+    if not settings_file.exists():
+        if explicit_settings_file:
+            print(f"Settings file does not exist: {settings_file}", file=sys.stderr)
+            return False
+        return True
+
+    try:
+        saved = json.loads(settings_file.read_text(encoding="utf-8"))
+    except Exception as exc:
+        print(f"Could not read settings file {settings_file}: {exc}", file=sys.stderr)
+        return False
+    if not isinstance(saved, dict):
+        print(f"Settings file must contain a JSON object: {settings_file}", file=sys.stderr)
+        return False
+
+    settings = dict(saved)
+    if "skip_success_history" in settings and "ignore_success_history" not in settings:
+        settings["ignore_success_history"] = not setting_bool(settings["skip_success_history"])
+
+    valid_dests = {action.dest for action in parser._actions}
+    transient_dests = {
+        "check_deps",
+        "dry_run",
+        "extract_cookies_from_browser",
+        "gui",
+        "help",
+        "install_deps",
+        "settings_file",
+    }
+    for key, value in settings.items():
+        if key not in valid_dests or key in supplied or key in transient_dests:
+            continue
+        try:
+            setattr(args, key, coerce_cli_setting(key, value))
+        except (TypeError, ValueError) as exc:
+            print(f"Invalid value for {key} in {settings_file}: {exc}", file=sys.stderr)
+            return False
+
+    print(f"Loaded settings from: {settings_file}")
+    return True
 
 
 def run_cli(args: argparse.Namespace) -> int:
@@ -3698,6 +3812,7 @@ def launch_gui() -> int:
 def main() -> int:
     parser = build_arg_parser()
     args = parser.parse_args()
+    supplied = supplied_cli_dests(parser, sys.argv[1:])
     if args.check_deps:
         print_dependency_status()
         return 1 if missing_dependency_names() else 0
@@ -3706,6 +3821,8 @@ def main() -> int:
 
     if args.gui or len(sys.argv) == 1:
         return launch_gui()
+    if not apply_settings_file(args, parser, supplied):
+        return 1
     return run_cli(args)
 
 

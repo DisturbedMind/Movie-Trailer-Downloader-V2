@@ -112,6 +112,20 @@ Run for Real:
 
     python movie_trailer_downloader.py --root C:\movies --include-vevo
 
+Run With Saved Settings:
+
+    python movie_trailer_downloader.py --settings-file movie_trailer_downloader.settings.json
+
+The GUI saves reusable settings to movie_trailer_downloader.settings.json beside
+the script. CLI runs also load that file automatically when it exists, so this
+also works once the file has your preferred library path, source order, API
+keys, quality cap, cookies file, and results file:
+
+    python movie_trailer_downloader.py --limit 2
+
+Command-line options always win over the settings file, which is handy for
+one-off runs such as --dry-run, --limit 2, or --redownload-existing.
+
 Avoid Google/YouTube Completely:
 
     python movie_trailer_downloader.py --root C:\movies --source-order tmdb,hd-trailers,kinocheck,internet-archive
@@ -170,6 +184,11 @@ Useful Options:
 
     --install-deps
         Run the bundled install.ps1 dependency bootstrapper and exit.
+
+    --settings-file movie_trailer_downloader.settings.json
+        Load CLI defaults from a JSON settings file. The default path is
+        movie_trailer_downloader.settings.json beside the script. Any option
+        typed on the command line overrides the file for that run.
 
     --include-vevo
         Add VEVO-flavoured searches where available.
