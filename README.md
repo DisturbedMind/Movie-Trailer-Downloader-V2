@@ -126,6 +126,24 @@ keys, quality cap, cookies file, and results file:
 Command-line options always win over the settings file, which is handy for
 one-off runs such as --dry-run, --limit 2, or --redownload-existing.
 
+Watch Progress in a Log File:
+
+    python movie_trailer_downloader.py --settings-file movie_trailer_downloader.settings.json
+
+CLI and GUI runs write progress to movie_trailer_downloader.log by default.
+The log contains the same status text shown in the console or GUI run window,
+including the movie currently being processed, candidate attempts, conversion
+steps, skips, retries, and failures. To watch it live in another PowerShell
+window:
+
+    Get-Content .\movie_trailer_downloader.log -Wait -Tail 80
+
+Use a different path, or disable file logging for a run:
+
+    python movie_trailer_downloader.py --log-file
+    python movie_trailer_downloader.py --log-file C:\logs\trailers.log
+    python movie_trailer_downloader.py --log-file ""
+
 Avoid Google/YouTube Completely:
 
     python movie_trailer_downloader.py --root C:\movies --source-order tmdb,hd-trailers,kinocheck,internet-archive
@@ -227,6 +245,12 @@ Useful Options:
     --results-file trailer-results.json
         Store successful trailer results in a JSON file. The default is
         trailer-results.json beside the script.
+
+    --log-file movie_trailer_downloader.log
+        Write progress to a log file as well as the console or GUI run window.
+        The default is movie_trailer_downloader.log beside the script.
+        --log-file by itself uses the default path. Use --log-file "" to
+        disable file logging for a run.
 
     --extract-cookies-from-browser edge
         Generate the cookies file from a browser, then exit. Supported values

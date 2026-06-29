@@ -83,6 +83,7 @@ SETTINGS_PATH = Path(__file__).with_suffix(".settings.json")
 INSTALLER_PATH = Path(__file__).with_name("install.ps1")
 DEFAULT_COOKIES_PATH = Path(__file__).with_name("youtube-cookies.txt")
 DEFAULT_RESULTS_PATH = Path(__file__).with_name("trailer-results.json")
+DEFAULT_LOG_PATH = Path(__file__).with_name("movie_trailer_downloader.log")
 DEFAULT_SEARCH_DELAY = 2.0
 DEFAULT_MOVIE_DELAY = 5.0
 DEFAULT_DOWNLOAD_SLEEP_MIN = 3.0
@@ -2594,6 +2595,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--include-vevo", action="store_true", help="Also search VEVO-flavoured queries.")
     parser.add_argument("--cookies-file", help="Optional Netscape cookies.txt file to use for yt-dlp.")
     parser.add_argument("--results-file", help="JSON file that records successful trailer results.")
+    parser.add_argument(
+        "--log-file",
+        nargs="?",
+        const=str(DEFAULT_LOG_PATH),
+        default=str(DEFAULT_LOG_PATH),
+        help='Progress log file. Default: movie_trailer_downloader.log beside the script. Use --log-file without a path for the default, or --log-file "" to disable.',
+    )
     parser.add_argument("--cookies-from-browser", help="Optional yt-dlp browser cookies source, e.g. chrome or edge.")
     parser.add_argument(
         "--extract-cookies-from-browser",
@@ -2726,6 +2734,35 @@ def apply_settings_file(args: argparse.Namespace, parser: argparse.ArgumentParse
 
 
 def run_cli(args: argparse.Namespace) -> int:
+    log_file_value = str(getattr(args, "log_file", "") or "").strip()
+    if not log_file_value:
+        return run_cli_inner(args)
+
+    log_file = Path(log_file_value).expanduser()
+    try:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        log_handle = log_file.open("a", encoding="utf-8", buffering=1)
+    except OSError as exc:
+        print(f"Could not open progress log {log_file}: {exc}", file=sys.stderr)
+        return 1
+
+    old_stdout, old_stderr = sys.stdout, sys.stderr
+    try:
+        with log_handle:
+            sys.stdout = TeeWriter(old_stdout, log_handle)
+            sys.stderr = TeeWriter(old_stderr, log_handle)
+            print()
+            print(f"--- Movie Trailer Downloader run started {datetime.now().astimezone().isoformat(timespec='seconds')} ---")
+            print(f"Writing progress log to: {log_file}")
+            exit_code = run_cli_inner(args)
+            print(f"--- Movie Trailer Downloader run finished with exit code {exit_code} ---")
+            return exit_code
+    finally:
+        sys.stdout = old_stdout
+        sys.stderr = old_stderr
+
+
+def run_cli_inner(args: argparse.Namespace) -> int:
     args.max_per_movie = 1
     cookies_file = Path(args.cookies_file).expanduser() if getattr(args, "cookies_file", None) else DEFAULT_COOKIES_PATH
     results_file = Path(args.results_file).expanduser() if getattr(args, "results_file", None) else DEFAULT_RESULTS_PATH
@@ -2835,6 +2872,7 @@ def load_gui_settings() -> dict:
         "include_vevo": True,
         "cookies_file": str(DEFAULT_COOKIES_PATH),
         "results_file": str(DEFAULT_RESULTS_PATH),
+        "log_file": str(DEFAULT_LOG_PATH),
         "extract_cookies_from_browser": "edge",
         "cookies_from_browser": "",
         "source_order": DEFAULT_SOURCE_ORDER,
@@ -2885,6 +2923,24 @@ class QueueWriter:
 
     def flush(self) -> None:
         return None
+
+
+class TeeWriter:
+    def __init__(self, *streams) -> None:
+        self.streams = streams
+        self.encoding = getattr(streams[0], "encoding", "utf-8") if streams else "utf-8"
+
+    def write(self, text: str) -> int:
+        for stream in self.streams:
+            stream.write(text)
+        return len(text)
+
+    def flush(self) -> None:
+        for stream in self.streams:
+            stream.flush()
+
+    def isatty(self) -> bool:
+        return any(getattr(stream, "isatty", lambda: False)() for stream in self.streams)
 
 
 class CancelledByUser(Exception):
@@ -3006,6 +3062,7 @@ def launch_gui() -> int:
     include_vevo_var = tk.BooleanVar(value=bool(settings["include_vevo"]))
     cookies_file_var = tk.StringVar(value=str(settings["cookies_file"]))
     results_file_var = tk.StringVar(value=str(settings["results_file"]))
+    log_file_var = tk.StringVar(value=str(settings["log_file"]))
     extract_browser_var = tk.StringVar(value=str(settings["extract_cookies_from_browser"]))
     cookies_var = tk.StringVar(value=str(settings["cookies_from_browser"]))
     source_order_var = tk.StringVar(value=str(settings["source_order"]))
@@ -3369,6 +3426,7 @@ def launch_gui() -> int:
             "include_vevo": bool(include_vevo_var.get()),
             "cookies_file": cookies_file_var.get().strip() or str(DEFAULT_COOKIES_PATH),
             "results_file": results_file_var.get().strip() or str(DEFAULT_RESULTS_PATH),
+            "log_file": log_file_var.get().strip(),
             "cookies_from_browser": cookies_var.get().strip() or None,
             "limit": limit,
             "redownload_existing": bool(redownload_existing_var.get()),
@@ -3384,6 +3442,7 @@ def launch_gui() -> int:
                 "include_vevo": current["include_vevo"],
                 "cookies_file": current["cookies_file"],
                 "results_file": current["results_file"],
+                "log_file": current["log_file"],
                 "extract_cookies_from_browser": extract_browser_var.get().strip() or "edge",
                 "cookies_from_browser": current["cookies_from_browser"] or "",
                 "source_order": current["source_order"],
@@ -3745,6 +3804,18 @@ def launch_gui() -> int:
             results_file_var.set(selected)
 
     labeled_entry(runtime_panel, 11, "Results file", results_file_var, browse_results_file)
+
+    def browse_log_file() -> None:
+        selected = filedialog.asksaveasfilename(
+            initialfile=Path(log_file_var.get() or str(DEFAULT_LOG_PATH)).name,
+            initialdir=str(Path(log_file_var.get() or str(DEFAULT_LOG_PATH)).parent),
+            defaultextension=".log",
+            filetypes=(("Log files", "*.log"), ("All files", "*.*")),
+        )
+        if selected:
+            log_file_var.set(selected)
+
+    labeled_entry(runtime_panel, 12, "Progress log", log_file_var, browse_log_file)
 
     cookies_panel = panel(settings_body, row=0, column=1, rowspan=2, sticky="nsew", padx=(8, 0))
     cookies_panel.columnconfigure(1, weight=1)
